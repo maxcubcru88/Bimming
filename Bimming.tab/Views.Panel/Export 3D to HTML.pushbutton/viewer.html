@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>3D view</title>
 <style>
   :root { --ink:#1f2933; --soft:#66727f; --line:#d5dbe1; --panel:#ffffff; --accent:#0b6bcb; --hover:#eef3f8; }
   * { box-sizing:border-box; }
   html, body { margin:0; height:100%; overflow:hidden; font:13px/1.4 "Segoe UI", system-ui, sans-serif; color:var(--ink); background:#eef1f4; }
   canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
-  #overlay { touch-action:none; outline:none; }
+  #overlay { touch-action:none; outline:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
   #panel { position:absolute; top:12px; left:12px; width:270px; max-height:calc(100% - 24px); overflow:auto; background:var(--panel);
            border:1px solid var(--line); border-radius:8px; box-shadow:0 2px 10px rgba(31,41,51,.12); }
   #panel.closed section { display:none; }
@@ -21,7 +21,7 @@
   h2 { margin:0 0 8px; font-size:12px; font-weight:600; color:var(--soft); }
   button, select, input[type=search], input[type=number] { font:inherit; color:inherit; background:#fff; border:1px solid var(--line); border-radius:5px; padding:4px 8px; }
   button { cursor:pointer; }
-  button:hover { background:var(--hover); }
+  @media (hover:hover) { button:hover { background:var(--hover); } }
   button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
   .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:6px; }
@@ -43,6 +43,40 @@
   #result { margin:0; color:var(--soft); font-variant-numeric:tabular-nums; white-space:pre-line; }
   #hint { position:absolute; right:12px; bottom:10px; margin:0; color:var(--soft); font-size:12px; pointer-events:none; text-align:right; }
   #message { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:24px; text-align:center; font-size:15px; background:#eef1f4; }
+  #tabs { display:none; }
+
+  /* Phones: the model uses the whole screen and the options open from a bar at the bottom */
+  @media (max-width:700px), (max-height:500px) {
+    body { position:fixed; inset:0; }
+    #panel { top:auto; left:0; right:0; bottom:0; width:auto; max-height:none; overflow:visible; border-width:1px 0 0; border-radius:12px 12px 0 0;
+             padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    #panel header { position:fixed; top:0; left:0; right:0; pointer-events:none; text-shadow:0 0 4px #eef1f4, 0 0 4px #eef1f4;
+                    padding:calc(8px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) 4px calc(14px + env(safe-area-inset-left)); }
+    #panel #toggle, #panel section, #panel h2 { display:none; }
+    #panel section.open { display:block; max-height:42vh; max-height:42dvh; overflow:auto; overscroll-behavior:contain; padding:12px 14px; border-top:0; }
+    #tabs { display:flex; border-top:1px solid var(--line); }
+    #tabs button { flex:1; min-height:50px; padding:0; border:0; border-radius:0; background:none; color:var(--soft); font-size:14px; }
+    #tabs button[aria-expanded=true] { color:var(--accent); font-weight:600; box-shadow:inset 0 2px var(--accent); }
+    #tabs button.active::after { content:""; display:inline-block; width:7px; height:7px; margin-left:5px; border-radius:50%; background:var(--accent); vertical-align:middle; }
+    section button, section select, section input[type=search], section input[type=number] { min-height:44px; font-size:16px; }
+    .grid, .row { gap:8px; margin-bottom:8px; }
+    .row label { min-height:40px; gap:8px; font-size:15px; margin-right:8px; }
+    input[type=checkbox] { width:20px; height:20px; margin:0; }
+    input[type=color] { width:44px; height:34px; }
+    #views { max-height:none; }
+    #views h3 { font-size:13px; }
+    .axis { display:grid; grid-template-columns:1fr 1fr; gap:0 18px; margin-bottom:4px; font-size:14px; }
+    .axis div { grid-column:1 / -1; }
+    input[type=range] { height:36px; margin:0; }
+    #result { font-size:15px; }
+    #hint { top:calc(56px + env(safe-area-inset-top)); bottom:auto; left:14px; right:14px; text-align:left; text-shadow:0 0 4px #eef1f4; }
+  }
+  /* Phones in landscape: the options open on the right */
+  @media (max-height:500px) and (min-width:560px) {
+    #panel { left:auto; width:calc(310px + env(safe-area-inset-right)); padding-left:0; border-left-width:1px; border-radius:12px 0 0 0; }
+    #panel header { right:310px; }
+    #panel section.open { max-height:calc(100vh - 60px); max-height:calc(100dvh - 60px - env(safe-area-inset-bottom)); }
+  }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -57,7 +91,7 @@
     <button id="toggle" aria-expanded="true" title="Show or hide the panel">Hide</button>
   </header>
 
-  <section>
+  <section id="cameraSection">
     <h2>Camera</h2>
     <div class="grid" id="cameras"></div>
     <div class="row">
@@ -73,7 +107,7 @@
     <div id="views"></div>
   </section>
 
-  <section>
+  <section id="boxSection">
     <h2>Section box</h2>
     <div class="row">
       <button id="box" class="grow">Section box</button>
@@ -90,15 +124,23 @@
     </div>
   </section>
 
-  <section>
+  <section id="measureSection">
     <h2>Measure</h2>
     <div class="row">
       <button id="measure" class="grow">Measure</button>
       <button id="clear" class="grow">Clear</button>
       <select id="unit" aria-label="Units"><option value="mm">mm</option><option value="m">m</option><option value="ft">ft-in</option></select>
     </div>
+    <div class="row"><label><input type="checkbox" id="lock"> Lock direction</label></div>
     <p id="result"></p>
   </section>
+
+  <nav id="tabs" aria-label="Options">
+    <button data-section="cameraSection" aria-expanded="false">Camera</button>
+    <button data-section="viewsSection" aria-expanded="false">Views</button>
+    <button data-section="boxSection" aria-expanded="false">Section</button>
+    <button data-section="measureSection" aria-expanded="false">Measure</button>
+  </nav>
 </div>
 
 <div id="message" role="status">Loading model&hellip;</div>
@@ -121,6 +163,9 @@ const pause = () => new Promise(r => setTimeout(r));
 const CLIP_TOLERANCE = 0.002;   // Lines and fills that lie on a cut plane must not be clipped by it
 const SHARP_EDGE = Math.cos(30 * Math.PI / 180);
 const FOV = 45 * Math.PI / 180;
+const AIM_OFFSET = 70;          // When aiming with a finger, the target is this many pixels above it
+const compact = matchMedia('(max-width:700px), (max-height:500px)');  // Same as in the styles
+const touchScreen = matchMedia('(pointer:coarse)').matches;
 
 function rotate(v, axis, angle) {
   const c = Math.cos(angle), s = Math.sin(angle), k = dot(axis, v) * (1 - c), x = cross(axis, v);
@@ -488,10 +533,27 @@ function fit(points) {
   for (const p of points) axes.forEach((a, i) => { const v = dot(a, p); min[i] = Math.min(min[i], v); max[i] = Math.max(max[i], v); });
   cam.target = [0, 0, 0];
   axes.forEach((a, i) => { cam.target = add(cam.target, a, (min[i] + max[i]) / 2); });
-  const w = (max[0] - min[0]) / 2, h = (max[1] - min[1]) / 2;
-  cam.dist = Math.max(0.1, 1.1 * Math.max(h, w * height / width) / Math.tan(FOV / 2));
+  const w = (max[0] - min[0]) / 2, h = (max[1] - min[1]) / 2, area = freeArea(), margin = 28;
+  const scale = Math.max(w / Math.max(area.w / 2 - margin, 20), h / Math.max(area.h / 2 - margin, 20));
+  cam.dist = Math.max(0.1, scale * height / 2 / Math.tan(FOV / 2));
   if (cam.perspective) cam.dist += (max[2] - min[2]) / 2;
+
+  // Center the model in the part of the screen that is not covered by the panel
+  const m = metersPerPixel();
+  cam.target = add(add(cam.target, cam.r, (width / 2 - area.x) * m), cam.u, (area.y - height / 2) * m);
   dirty = true;
+}
+
+// Center and size, in pixels, of the part of the screen that is not covered by the panel
+function freeArea() {
+  const panel = $('panel').getBoundingClientRect();
+  let left = 0, right = width, top = 0, bottom = height;
+  if (compact.matches) {
+    top = document.querySelector('header').getBoundingClientRect().bottom;
+    if (panel.left > 0 && document.querySelector('section.open')) right = panel.left;  // Landscape
+    else bottom = panel.top;
+  } else if (!$('panel').classList.contains('closed')) left = panel.right;
+  return { x: (left + right) / 2, y: (top + bottom) / 2, w: right - left, h: bottom - top };
 }
 
 function limitBox(b) {
@@ -565,18 +627,19 @@ function closestOnSegment(a, b, ray) {
   return add(a, u, Math.min(1, Math.max(0, s)));
 }
 
-function snap(x, y) {
-  const ray = pixelRay(x, y), center = castRay(ray), found = new Set();
+// reach: multiplies the snap distance (a finger is less precise than a mouse)
+function snap(x, y, reach = 1) {
+  const ray = pixelRay(x, y), center = castRay(ray), found = new Set(), near = 8 * reach;
   const addSegments = hit => { if (hit) for (const s of elements.get(segs[hit.seg*4 + 1])) found.add(s); };
   addSegments(center);
-  for (let i = 0; i < 8; i++) addSegments(castRay(pixelRay(x + 8*Math.cos(i*Math.PI/4), y + 8*Math.sin(i*Math.PI/4))));
+  for (let i = 0; i < 8; i++) addSegments(castRay(pixelRay(x + near*Math.cos(i*Math.PI/4), y + near*Math.sin(i*Math.PI/4))));
 
   const corners = [], lines = [];
   const test = (list, p, radius, type) => {
     const s = p && project(p);
     if (!s) return;
     const d = Math.hypot(s[0] - x, s[1] - y);
-    if (d <= radius && isInside(p)) list.push({ p, type, d: Math.round(d / 1.5), depth: s[2], x: s[0], y: s[1] });
+    if (d <= radius * reach && isInside(p)) list.push({ p, type, d: Math.round(d / 1.5), depth: s[2], x: s[0], y: s[1] });
   };
   for (const p of getCutCorners()) test(corners, p, 10, 'Corner');
   for (let i = 0; i < cutLines.length; i += 6)
@@ -597,10 +660,10 @@ function snap(x, y) {
   return center && { p: center.point, type: 'Surface' };
 }
 
-// With Shift, the second point follows one of the directions of the section box
-function snapMeasure(x, y, locked) {
-  const result = snap(x, y);
-  if (!result || !pending || !locked) return result;
+// With Shift or Lock direction, the second point follows one of the directions of the section box
+function snapMeasure(x, y, shift, reach) {
+  const result = snap(x, y, reach);
+  if (!result || !pending || !(shift || $('lock').checked)) return result;
   const d = sub(result.p, pending), axes = boxOn ? box.a : [[1,0,0], [0,1,0], [0,0,1]];
   const axis = axes.reduce((a, b) => Math.abs(dot(d, b)) > Math.abs(dot(d, a)) ? b : a);
   return { p: add(pending, axis, dot(d, axis)), type: 'Locked' };
@@ -619,8 +682,14 @@ function formatLength(v) {
 
 function updateResult() {
   const m = measures[measures.length - 1];
-  if (pending) { $('result').textContent = 'Click the second point. Shift: lock direction. Esc: cancel.'; return; }
-  if (!m) { $('result').textContent = measuring ? 'Click the first point.' : ''; return; }
+  if (pending) {
+    $('result').textContent = touchScreen ? 'Tap the second point, or hold to aim.' : 'Click the second point. Shift: lock direction. Esc: cancel.';
+    return;
+  }
+  if (!m) {
+    $('result').textContent = !measuring ? '' : touchScreen ? 'Tap the first point, or hold to aim.' : 'Click the first point.';
+    return;
+  }
   const d = sub(m.b, m.a);
   let text = `Distance: ${formatLength(len(d))}\nHorizontal: ${formatLength(Math.hypot(d[0], d[1]))}\nVertical: ${formatLength(Math.abs(d[2]))}`;
   if (boxOn && boxIsView) text += `\nIn the view: ${formatLength(Math.hypot(dot(d, box.a[0]), dot(d, box.a[1])))}`;
@@ -837,7 +906,11 @@ function getHandles() {
   return out;
 }
 
-const handleAt = (x, y) => getHandles().find(h => Math.hypot(h.x - x, h.y - y) < 14);
+// Closest arrow, because with a finger there can be several within reach
+function handleAt(x, y, radius = 14) {
+  const distance = h => Math.hypot(h.x - x, h.y - y);
+  return getHandles().filter(h => distance(h) < radius).sort((a, b) => distance(a) - distance(b))[0];
+}
 
 function renderOverlay() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -845,6 +918,7 @@ function renderOverlay() {
 
   for (const h of getHandles()) {
     ctx.save(); ctx.translate(h.x, h.y); ctx.rotate(Math.atan2(h.dy, h.dx));
+    if (touchScreen) ctx.scale(1.35, 1.35);
     ctx.fillStyle = '#0b6bcb'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
     ctx.beginPath();
     for (const [x, y] of [[-13, 0], [-5, -7], [-5, -2.5], [5, -2.5], [5, -7], [13, 0], [5, 7], [5, 2.5], [-5, 2.5], [-5, 7]]) ctx.lineTo(x, y);
@@ -857,9 +931,15 @@ function renderOverlay() {
     ctx.strokeStyle = '#c62828'; ctx.fillStyle = '#c62828'; ctx.lineWidth = 1.6;
     ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
     for (const s of [p, q]) { ctx.beginPath(); ctx.arc(s[0], s[1], 3, 0, 7); ctx.fill(); }
-    const text = formatLength(len(sub(b, a))), x = (p[0] + q[0]) / 2, y = (p[1] + q[1]) / 2;
+    const text = formatLength(len(sub(b, a)));
+    let x = (p[0] + q[0]) / 2, y = (p[1] + q[1]) / 2;
     ctx.font = '600 12px "Segoe UI", system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const w = ctx.measureText(text).width + 12;
+    const w = ctx.measureText(text).width + 12, dx = Math.abs(q[0] - p[0]), dy = Math.abs(q[1] - p[1]), size = Math.hypot(dx, dy);
+    if (size < w + 40) {  // The label would hide the line: move it to one side
+      const nx = size > 1 ? dy / size : 0, ny = size > 1 ? dx / size : 1, gap = nx * w/2 + ny * 10 + 10;
+      x += nx * gap;
+      y -= ny * gap * ((q[0] - p[0]) * (q[1] - p[1]) < 0 ? -1 : 1);
+    }
     ctx.fillStyle = '#fff'; ctx.fillRect(x - w/2, y - 10, w, 20);
     ctx.lineWidth = 1; ctx.strokeRect(x - w/2, y - 10, w, 20);
     ctx.fillStyle = '#c62828'; ctx.fillText(text, x, y + 0.5);
@@ -881,11 +961,20 @@ function renderOverlay() {
       ctx.stroke();
     }
   }
+  if (drag && drag.mode === 'aim') {
+    const x = drag.x, y = drag.y - AIM_OFFSET;
+    for (const [color, size] of [['#fff', 4], ['#1f2933', 1.5]]) {
+      ctx.strokeStyle = color; ctx.lineWidth = size; ctx.beginPath();
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.moveTo(x + dx*9, y + dy*9); ctx.lineTo(x + dx*24, y + dy*24); }
+      ctx.stroke();
+    }
+  }
 }
 
 // INTERFACE ==================================================
 function updateBoxInterface() {
   $('box').classList.toggle('on', boxOn);
+  document.querySelector('[data-section=boxSection]').classList.toggle('active', boxOn);
   $('boxOptions').hidden = !boxOn;
   if (!boxOn) return;
   const labels = boxIsView ? ['Width', 'Height', 'Depth'] : ['X', 'Y', 'Z'];
@@ -946,7 +1035,14 @@ function applyView(index) {
     setCamera(b.a[2], b.a[1]);
   }
   setBox(b, true, !view.camera);
+  openSection(null);
   updateCameraInterface(); updateViewList(); fit();
+}
+
+// Phones only: shows one group of options, or none
+function openSection(id) {
+  for (const section of document.querySelectorAll('#panel section')) section.classList.toggle('open', section.id === id);
+  for (const tab of $('tabs').children) tab.setAttribute('aria-expanded', tab.dataset.section === id);
 }
 
 const VIEW_TYPES = { FloorPlan: 'Floor plans', EngineeringPlan: 'Structural plans', AreaPlan: 'Area plans', Section: 'Sections',
@@ -978,14 +1074,18 @@ function updateCameraInterface() { $('perspective').classList.toggle('on', cam.p
 function setMeasuring(on) {
   measuring = on; pending = hover = null;
   $('measure').classList.toggle('on', on);
+  document.querySelector('[data-section=measureSection]').classList.toggle('active', on);
   overlay.style.cursor = on ? 'crosshair' : '';
   updateResult(); dirty = true;
 }
 
 function resize() {
-  width = window.innerWidth || 1; height = window.innerHeight || 1; dpr = window.devicePixelRatio || 1;
+  const wasLandscape = width > height;
+  width = overlay.clientWidth || 1; height = overlay.clientHeight || 1;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);  // More than 2 is not noticeable and is slow on phones
   for (const c of [gl.canvas, overlay]) { c.width = Math.round(width * dpr); c.height = Math.round(height * dpr); }
   dirty = true;
+  return wasLandscape !== width > height;
 }
 
 function setupInterface() {
@@ -993,7 +1093,9 @@ function setupInterface() {
   $('subtitle').textContent = $('subtitle').title = `${info.view} · ${info.date}`;
   document.title = `${info.title} - ${info.view}`;
   $('unit').value = info.unit;
-  $('viewsSection').hidden = !info.views.length;
+  $('viewsSection').hidden = document.querySelector('[data-section=viewsSection]').hidden = !info.views.length;
+  $('search').hidden = info.views.length <= 8;
+  if (touchScreen) $('hint').textContent = 'One finger: orbit · Two fingers: move and zoom';
 
   const cameras = { Iso: [[1, -1, 0.8], [0, 0, 1]], Top: [[0, 0, 1], [0, 1, 0]], Front: [[0, -1, 0], [0, 0, 1]], Back: [[0, 1, 0], [0, 0, 1]],
                     Left: [[-1, 0, 0], [0, 0, 1]], Right: [[1, 0, 0], [0, 0, 1]] };
@@ -1009,6 +1111,11 @@ function setupInterface() {
     $('toggle').textContent = closed ? 'Show' : 'Hide';
     $('toggle').setAttribute('aria-expanded', !closed);
   };
+  for (const tab of $('tabs').children) tab.onclick = () => {
+    const open = tab.getAttribute('aria-expanded') !== 'true';
+    openSection(open ? tab.dataset.section : null);
+    if (open && tab.dataset.section === 'measureSection' && !measuring) setMeasuring(true);
+  };
   $('fit').onclick = () => fit();
   $('perspective').onclick = () => { cam.perspective = !cam.perspective; updateCameraInterface(); };
   $('search').oninput = updateViewList;
@@ -1020,36 +1127,94 @@ function setupInterface() {
   $('clear').onclick = () => { measures = []; pending = null; updateResult(); dirty = true; };
   $('unit').onchange = () => { updateResult(); for (const div of $('axes').children) div.refresh(); dirty = true; };
 
-  // Mouse
-  let lastMove = null;
+  // Mouse and touch
+  let lastMove = null, aimTimer = 0;
+  const touches = new Map();  // Fingers on the model: id -> [x, y]
+
+  const updateHover = (x, y, shift) => {
+    if (!lastMove) requestAnimationFrame(() => {
+      if (measuring && (!drag || drag.mode === 'aim')) hover = snapMeasure(...lastMove);
+      lastMove = null; dirty = true;
+    });
+    lastMove = [x, y, shift];
+  };
+  const pointAt = (x, y) => {
+    const ray = pixelRay(x, y), hit = castRay(ray);
+    return hit ? hit.point : add(ray.o, ray.d, dot(sub(cam.target, ray.o), cam.b) / dot(ray.d, cam.b));
+  };
+  const zoom = (anchor, scale) => {
+    if (cam.dist * scale < 0.05 || cam.dist * scale > 1e5) return;
+    cam.target = add(anchor, sub(cam.target, anchor), scale);
+    cam.dist *= scale;
+    hover = null; dirty = true;
+  };
+  const pinchState = () => {
+    const [a, b] = [...touches.values()];
+    return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, size: Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])) };
+  };
+  const pinch = () => {
+    const now = pinchState(), last = drag.last;
+    zoom(drag.anchor, last.size / now.size);
+    const p = project(drag.anchor), m = metersPerPixel(p ? p[2] : cam.dist);
+    cam.target = add(add(cam.target, cam.r, (last.x - now.x) * m), cam.u, (now.y - last.y) * m);
+    drag.last = now; dirty = true;
+  };
+
   overlay.oncontextmenu = e => e.preventDefault();
   overlay.onpointerdown = e => {
+    const touch = e.pointerType === 'touch', x = e.clientX, y = e.clientY;
     overlay.focus({ preventScroll: true });
-    if (drag) return;
+    if (compact.matches) $('hint').hidden = true;
+    if (touch) {
+      if (e.isPrimary) { touches.clear(); drag = null; }  // In case the end of a previous touch was missed
+      if (touches.size === 2) return;
+      touches.set(e.pointerId, [x, y]);
+    }
+    if (drag && touches.size !== 2) return;
     e.preventDefault();
     overlay.setPointerCapture(e.pointerId);
-    drag = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false, button: e.button, id: e.pointerId, mode: 'pan' };
-    if (e.button !== 0 || e.shiftKey && !measuring) return;
-    const handle = handleAt(e.clientX, e.clientY);
-    if (handle) {
-      Object.assign(drag, { mode: 'handle', handle, value: handle.side ? box.max[handle.axis] : box.min[handle.axis] });
-    } else {
-      const hit = castRay(pixelRay(e.clientX, e.clientY));
-      Object.assign(drag, { mode: 'orbit', pivot: hit ? hit.point : cam.target });
-    }
-  };
-  overlay.onpointermove = e => {
-    if (!drag) {
-      const handle = handleAt(e.clientX, e.clientY);
-      overlay.style.cursor = handle ? 'grab' : measuring ? 'crosshair' : '';
-      if (measuring) {
-        if (!lastMove) requestAnimationFrame(() => { if (measuring && !drag) hover = snapMeasure(...lastMove); lastMove = null; dirty = true; });
-        lastMove = [e.clientX, e.clientY, e.shiftKey];
-      }
+    clearTimeout(aimTimer);
+    if (touches.size === 2) {
+      const last = pinchState();
+      hover = null; dirty = true;
+      drag = { mode: 'pinch', last, anchor: pointAt(last.x, last.y) };
       return;
     }
+    drag = { x, y, startX: x, startY: y, moved: false, button: e.button, id: e.pointerId, mode: 'pan' };
+    if (e.button !== 0 || e.shiftKey && !measuring) return;
+    const handle = handleAt(x, y, touch ? 28 : 14);
+    if (handle) {
+      Object.assign(drag, { mode: 'handle', handle, value: handle.side ? box.max[handle.axis] : box.min[handle.axis] });
+      return;
+    }
+    const hit = castRay(pixelRay(x, y)), current = drag;
+    Object.assign(drag, { mode: 'orbit', pivot: hit ? hit.point : cam.target });
+    if (touch && measuring) aimTimer = setTimeout(() => {
+      if (drag !== current || drag.moved) return;
+      drag.mode = 'aim';
+      updateHover(drag.x, drag.y - AIM_OFFSET, false);
+      dirty = true;
+    }, 350);
+  };
+  overlay.onpointermove = e => {
+    const touch = e.pointerType === 'touch';
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (!drag) {
+      if (touch) return;
+      const handle = handleAt(e.clientX, e.clientY);
+      overlay.style.cursor = handle ? 'grab' : measuring ? 'crosshair' : '';
+      if (measuring) updateHover(e.clientX, e.clientY, e.shiftKey);
+      return;
+    }
+    if (drag.mode === 'pinch') { if (touches.has(e.pointerId)) pinch(); return; }
     if (e.pointerId !== drag.id) return;
-    if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 4) return;
+    if (drag.mode === 'aim') {
+      drag.x = e.clientX; drag.y = e.clientY;
+      updateHover(drag.x, drag.y - AIM_OFFSET, false);
+      dirty = true;
+      return;
+    }
+    if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < (touch ? 8 : 4)) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.moved = true; drag.x = e.clientX; drag.y = e.clientY; hover = null;
 
@@ -1072,11 +1237,21 @@ function setupInterface() {
     dirty = true;
   };
   const endDrag = e => {
+    const wasTouching = touches.delete(e.pointerId);
+    if (drag && drag.mode === 'pinch') {
+      if (!wasTouching) return;
+      // The finger that is still on the screen continues orbiting
+      drag = null;
+      for (const [id, [x, y]] of touches) drag = { x, y, startX: x, startY: y, moved: true, button: 0, id, mode: 'orbit', pivot: pointAt(x, y) };
+      return;
+    }
     if (!drag || e.pointerId !== drag.id) return;
-    const click = e.type === 'pointerup' && !drag.moved && drag.button === 0 && drag.mode !== 'handle';
-    drag = null;
-    if (!click || !measuring) return;
-    const result = snapMeasure(e.clientX, e.clientY, e.shiftKey);
+    clearTimeout(aimTimer);
+    const { mode, moved, button, x, y } = drag, touch = e.pointerType === 'touch';
+    drag = null; dirty = true;
+    if (touch) hover = null;
+    if (!measuring || e.type !== 'pointerup' || moved || button !== 0 || mode === 'handle') return;
+    const result = mode === 'aim' ? snapMeasure(x, y - AIM_OFFSET, false) : snapMeasure(e.clientX, e.clientY, e.shiftKey, touch ? 2 : 1);
     if (!result) return;
     if (pending) { measures.push({ a: pending, b: result.p }); pending = null; }
     else pending = result.p;
@@ -1086,13 +1261,7 @@ function setupInterface() {
   overlay.addEventListener('wheel', e => {
     e.preventDefault();
     const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? height : 1);
-    const ray = pixelRay(e.clientX, e.clientY), hit = castRay(ray);
-    const scale = Math.exp(Math.max(-300, Math.min(300, pixels)) * 0.0012);
-    const anchor = hit ? hit.point : add(ray.o, ray.d, dot(sub(cam.target, ray.o), cam.b) / dot(ray.d, cam.b));
-    if (cam.dist * scale < 0.05 || cam.dist * scale > 1e5) return;
-    cam.target = add(anchor, sub(cam.target, anchor), scale);
-    cam.dist *= scale;
-    hover = null; dirty = true;
+    zoom(pointAt(e.clientX, e.clientY), Math.exp(Math.max(-300, Math.min(300, pixels)) * 0.0012));
   }, { passive: false });
 
   window.addEventListener('keydown', e => {
@@ -1101,7 +1270,7 @@ function setupInterface() {
     else if (e.key === 'f' || e.key === 'F') fit();
     else if (e.key === 'm' || e.key === 'M') setMeasuring(!measuring);
   });
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => { if (resize() && compact.matches) fit(); });  // The phone was turned
   gl.canvas.addEventListener('webglcontextlost', () => showMessage('The graphics card stopped responding. Reload the page.'));
 }
 
