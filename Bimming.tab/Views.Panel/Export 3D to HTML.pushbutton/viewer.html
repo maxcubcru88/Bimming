@@ -1,0 +1,1151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D view</title>
+<style>
+  :root { --ink:#1f2933; --soft:#66727f; --line:#d5dbe1; --panel:#ffffff; --accent:#0b6bcb; --hover:#eef3f8; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; overflow:hidden; font:13px/1.4 "Segoe UI", system-ui, sans-serif; color:var(--ink); background:#eef1f4; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #overlay { touch-action:none; outline:none; }
+  #panel { position:absolute; top:12px; left:12px; width:270px; max-height:calc(100% - 24px); overflow:auto; background:var(--panel);
+           border:1px solid var(--line); border-radius:8px; box-shadow:0 2px 10px rgba(31,41,51,.12); }
+  #panel.closed section { display:none; }
+  header { display:flex; gap:8px; align-items:center; padding:10px 12px; }
+  header div { flex:1; min-width:0; }
+  h1 { margin:0; font-size:14px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  header p { margin:0; color:var(--soft); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  section { padding:10px 12px; border-top:1px solid var(--line); }
+  h2 { margin:0 0 8px; font-size:12px; font-weight:600; color:var(--soft); }
+  button, select, input[type=search], input[type=number] { font:inherit; color:inherit; background:#fff; border:1px solid var(--line); border-radius:5px; padding:4px 8px; }
+  button { cursor:pointer; }
+  button:hover { background:var(--hover); }
+  button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:6px; }
+  .row:last-child { margin-bottom:0; }
+  .row label { display:flex; gap:5px; align-items:center; }
+  .grow { flex:1; }
+  .grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:4px; margin-bottom:8px; }
+  .grid button { padding:4px 0; }
+  .axis { margin-bottom:8px; }
+  .axis div { display:flex; justify-content:space-between; font-variant-numeric:tabular-nums; }
+  .axis span { color:var(--soft); }
+  input[type=range] { width:100%; margin:2px 0; accent-color:var(--accent); display:block; }
+  input[type=color] { width:30px; height:22px; padding:1px; border:1px solid var(--line); border-radius:4px; background:#fff; }
+  input[type=number] { width:70px; }
+  #search { width:100%; margin-bottom:6px; }
+  #views { max-height:220px; overflow:auto; }
+  #views h3 { margin:8px 0 2px; font-size:11px; font-weight:600; color:var(--soft); }
+  #views button { display:block; width:100%; text-align:left; border-color:transparent; overflow-wrap:anywhere; }
+  #result { margin:0; color:var(--soft); font-variant-numeric:tabular-nums; white-space:pre-line; }
+  #hint { position:absolute; right:12px; bottom:10px; margin:0; color:var(--soft); font-size:12px; pointer-events:none; text-align:right; }
+  #message { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:24px; text-align:center; font-size:15px; background:#eef1f4; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="overlay" tabindex="0" aria-label="3D model"></canvas>
+<p id="hint">Left drag: orbit &middot; Right or middle drag: pan &middot; Wheel: zoom &middot; F: fit &middot; M: measure</p>
+
+<div id="panel">
+  <header>
+    <div><h1 id="title"></h1><p id="subtitle"></p></div>
+    <button id="toggle" aria-expanded="true" title="Show or hide the panel">Hide</button>
+  </header>
+
+  <section>
+    <h2>Camera</h2>
+    <div class="grid" id="cameras"></div>
+    <div class="row">
+      <button id="fit" class="grow">Fit</button>
+      <button id="perspective" class="grow">Perspective</button>
+    </div>
+    <div class="row"><label><input type="checkbox" id="edges" checked> Show edges</label></div>
+  </section>
+
+  <section id="viewsSection">
+    <h2>Revit views</h2>
+    <input type="search" id="search" placeholder="Search views" aria-label="Search views">
+    <div id="views"></div>
+  </section>
+
+  <section>
+    <h2>Section box</h2>
+    <div class="row">
+      <button id="box" class="grow">Section box</button>
+      <button id="resetBox" class="grow">Reset</button>
+    </div>
+    <div id="boxOptions" hidden>
+      <div id="axes"></div>
+      <div class="row"><label>Rotation (&deg;) <input type="number" id="rotation" value="0" step="5"></label></div>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="fill" checked> Fill cuts</label>
+      <input type="color" id="fillColor" value="#8d98a5" aria-label="Fill colour">
+      <label><input type="checkbox" id="handles" checked> Arrows</label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Measure</h2>
+    <div class="row">
+      <button id="measure" class="grow">Measure</button>
+      <button id="clear" class="grow">Clear</button>
+      <select id="unit" aria-label="Units"><option value="mm">mm</option><option value="m">m</option><option value="ft">ft-in</option></select>
+    </div>
+    <p id="result"></p>
+  </section>
+</div>
+
+<div id="message" role="status">Loading model&hellip;</div>
+
+<!--BIMMING_DATA-->
+
+<script>
+'use strict';
+// Standalone viewer. Units: meters. Z is up. No external libraries.
+
+// HELPERS ==================================================
+const $ = id => document.getElementById(id);
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const add = (a, b, s = 1) => [a[0] + b[0]*s, a[1] + b[1]*s, a[2] + b[2]*s];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+const len = a => Math.hypot(a[0], a[1], a[2]);
+const norm = a => { const l = len(a) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+const pause = () => new Promise(r => setTimeout(r));
+const CLIP_TOLERANCE = 0.002;   // Lines and fills that lie on a cut plane must not be clipped by it
+const SHARP_EDGE = Math.cos(30 * Math.PI / 180);
+const FOV = 45 * Math.PI / 180;
+
+function rotate(v, axis, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle), k = dot(axis, v) * (1 - c), x = cross(axis, v);
+  return [v[0]*c + x[0]*s + axis[0]*k, v[1]*c + x[1]*s + axis[1]*k, v[2]*c + x[2]*s + axis[2]*k];
+}
+
+function showMessage(text) { $('message').textContent = text; $('message').hidden = !text; }
+
+// Array of numbers that grows when needed
+class Growable {
+  constructor(type, size = 1024) { this.type = type; this.data = new type(size); this.length = 0; }
+  push(...values) {
+    if (this.length + values.length > this.data.length) {
+      const bigger = new this.type(this.data.length * 2);
+      bigger.set(this.data); this.data = bigger;
+    }
+    for (const v of values) this.data[this.length++] = v;
+  }
+  done() { return this.data.slice(0, this.length); }
+}
+
+// Decodes and unzips one of the buffers embedded in the file
+async function readBuffer(name) {
+  const tags = [...document.querySelectorAll(`script[data-buffer="${name}"]`)];
+  const step = 4 * 262144;
+  let tag = 0, pos = 0, text = tags[0].textContent;
+  const source = new ReadableStream({
+    pull(controller) {
+      if (pos >= text.length) {
+        tags[tag++].remove();
+        if (tag >= tags.length) { controller.close(); return; }
+        text = tags[tag].textContent; pos = 0;
+      }
+      const raw = atob(text.slice(pos, pos + step)), bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      pos += step;
+      controller.enqueue(bytes);
+    }
+  });
+  return new Response(source.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
+// STATE ==================================================
+let info, pos, idx, segs;             // segs: material, element, start, count
+let segCount, elements = new Map();   // element -> list of segments
+let cappable;                         // per segment: 1 if it is a solid whose cut can be filled
+let edges, edgeStart;                 // edgeStart[s]..edgeStart[s+1]: edges of segment s (6 numbers each)
+let chunkStart, chunkCount, chunkSeg, chunkBox;
+let draws = [];
+let bounds = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+
+const cam = { target: [0, 0, 0], r: [1, 0, 0], u: [0, 0, 1], b: [0, -1, 0], dist: 10, perspective: true };
+let width = 1, height = 1, dpr = 1;
+
+let homePlanes = [], homeBox = null;  // Section box of the exported Revit view. It always cuts the model
+let box = null, boxOn = false, boxIsView = false, activeView = -1;
+let planes = [];                      // { n, w, box, axis, side }: a point is kept if dot(n, p) + w >= 0
+let cutLines = new Float32Array(0), cutCorners = null;
+
+let measuring = false, pending = null, hover = null, measures = [];
+let drag = null, dirty = true, cutDirty = true;
+
+// MODEL ==================================================
+function prepareSegments() {
+  segCount = segs.length / 4;
+  for (let i = 0; i < pos.length; i++) {
+    const a = i % 3, v = pos[i];
+    if (v < bounds.min[a]) bounds.min[a] = v;
+    if (v > bounds.max[a]) bounds.max[a] = v;
+  }
+
+  // The area vectors of a closed solid add up to zero. Open surfaces (e.g. topography) must not be filled.
+  // Solids cut by the section box in Revit are open too, but only there, so these can be filled.
+  const totals = new Map();
+  for (let s = 0; s < segCount; s++) {
+    const element = segs[s*4 + 1], end = segs[s*4 + 2] + segs[s*4 + 3];
+    let t = totals.get(element);
+    if (!t) totals.set(element, t = { x: 0, y: 0, z: 0, area: 0, volume: 0, ref: idx[segs[s*4 + 2]]*3, touchesBox: false });
+    for (let i = segs[s*4 + 2]; i < end; i += 3) {
+      const a = idx[i]*3, b = idx[i+1]*3, c = idx[i+2]*3;
+      const ux = pos[b]-pos[a], uy = pos[b+1]-pos[a+1], uz = pos[b+2]-pos[a+2];
+      const vx = pos[c]-pos[a], vy = pos[c+1]-pos[a+1], vz = pos[c+2]-pos[a+2];
+      const x = uy*vz - uz*vy, y = uz*vx - ux*vz, z = ux*vy - uy*vx;
+      t.x += x; t.y += y; t.z += z; t.area += Math.hypot(x, y, z);
+      t.volume += (pos[a]-pos[t.ref])*x + (pos[a+1]-pos[t.ref+1])*y + (pos[a+2]-pos[t.ref+2])*z;
+      if (!t.touchesBox) for (const p of homePlanes)
+        if (p.n[0]*pos[a] + p.n[1]*pos[a+1] + p.n[2]*pos[a+2] + p.w < 0.005) { t.touchesBox = true; break; }
+    }
+  }
+
+  // Sort the triangles by material and by fillable / not fillable, so each group is a single draw call
+  const order = [], old = segs, oldIdx = idx;
+  const isClosed = t => Math.hypot(t.x, t.y, t.z) < 1e-3 * t.area;
+  const isCappable = s => {
+    const t = totals.get(old[s*4 + 1]);
+    return info.materials[old[s*4]][3] >= 0.99 && (t.touchesBox || isClosed(t)) ? 1 : 0;
+  };
+  for (let s = 0; s < segCount; s++) order.push([s, old[s*4], isCappable(s)]);
+  order.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0]);
+
+  segs = new Int32Array(old.length); idx = new Uint32Array(oldIdx.length); cappable = new Uint8Array(segCount);
+  let start = 0;
+  order.forEach(([s, material, cap], i) => {
+    const count = old[s*4 + 3], element = old[s*4 + 1];
+    idx.set(oldIdx.subarray(old[s*4 + 2], old[s*4 + 2] + count), start);
+    const total = totals.get(element);
+    if (isClosed(total) && total.volume < 0)  // Inside-out solid: turn its faces around
+      for (let i = start; i < start + count; i += 3) [idx[i+1], idx[i+2]] = [idx[i+2], idx[i+1]];
+    segs.set([material, element, start, count], i*4);
+    cappable[i] = cap;
+    if (!elements.has(element)) elements.set(element, []);
+    elements.get(element).push(i);
+    const last = draws[draws.length - 1];
+    if (last && last.material === material && last.cap === cap) last.count += count;
+    else draws.push({ material, cap, start, count, color: info.materials[material] });
+    start += count;
+  });
+}
+
+// Finds the visible edges of each segment and splits it in chunks with a bounding box, used for picking
+async function prepareEdges() {
+  const out = new Growable(Float32Array, 1 << 16), CHUNK = 128 * 3;
+  const cs = new Growable(Uint32Array), cc = new Growable(Uint32Array), cg = new Growable(Uint32Array), cb = new Growable(Float32Array);
+  let table = new Int32Array(0), weld = new Int32Array(0), edgeTable = new Int32Array(0);
+  let lo = new Int32Array(0), hi = new Int32Array(0), state = new Uint8Array(0), en = new Float32Array(0);
+  edgeStart = new Uint32Array(segCount + 1);
+  let time = performance.now();
+
+  for (let s = 0; s < segCount; s++) {
+    const start = segs[s*4 + 2], count = segs[s*4 + 3];
+    for (let i = start; i < start + count; i += CHUNK) {
+      const n = Math.min(CHUNK, start + count - i), min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      for (let k = i; k < i + n; k++) for (let a = 0; a < 3; a++) {
+        const v = pos[idx[k]*3 + a];
+        if (v < min[a]) min[a] = v;
+        if (v > max[a]) max[a] = v;
+      }
+      cs.push(i); cc.push(n); cg.push(s); cb.push(...min, ...max);
+    }
+
+    let size = 16;
+    while (size < count * 2) size *= 2;
+    if (table.length < size) {
+      table = new Int32Array(size); edgeTable = new Int32Array(size); weld = new Int32Array(size);
+      lo = new Int32Array(size); hi = new Int32Array(size); state = new Uint8Array(size); en = new Float32Array(size * 3);
+    }
+    const mask = size - 1;
+    table.fill(-1, 0, size); edgeTable.fill(-1, 0, size);
+
+    // Join the vertices that are in the same place (0.1 mm)
+    for (let k = 0; k < count; k++) {
+      const v = idx[start + k]*3;
+      const x = Math.round(pos[v]*1e4), y = Math.round(pos[v+1]*1e4), z = Math.round(pos[v+2]*1e4);
+      let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791));
+      h = (h ^ (h >>> 15)) & mask;
+      for (;;) {
+        const t = table[h];
+        if (t < 0) { table[h] = k; weld[k] = k; break; }
+        const w = idx[start + t]*3;
+        if (Math.round(pos[w]*1e4) === x && Math.round(pos[w+1]*1e4) === y && Math.round(pos[w+2]*1e4) === z) { weld[k] = t; break; }
+        h = (h + 1) & mask;
+      }
+    }
+
+    // An edge is visible if it belongs to one triangle, or to triangles that are not in the same plane
+    let edgeCount = 0;
+    for (let k = 0; k < count; k += 3) {
+      const w = [weld[k], weld[k+1], weld[k+2]];
+      if (w[0] === w[1] || w[1] === w[2] || w[2] === w[0]) continue;
+      const p = w.map(i => { const v = idx[start + i]*3; return [pos[v], pos[v+1], pos[v+2]]; });
+      const n = norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+      for (let e = 0; e < 3; e++) {
+        const a = Math.min(w[e], w[(e+1) % 3]), b = Math.max(w[e], w[(e+1) % 3]);
+        let h = Math.imul(a, 73856093) ^ Math.imul(b, 19349663);
+        h = (h ^ (h >>> 15)) & mask;
+        for (;;) {
+          const t = edgeTable[h];
+          if (t < 0) {
+            edgeTable[h] = edgeCount; lo[edgeCount] = a; hi[edgeCount] = b; state[edgeCount] = 1; en.set(n, edgeCount * 3); edgeCount++;
+            break;
+          }
+          if (lo[t] === a && hi[t] === b) {
+            const same = en[t*3]*n[0] + en[t*3+1]*n[1] + en[t*3+2]*n[2] > SHARP_EDGE;
+            state[t] = state[t] === 1 && same ? 0 : 2;
+            break;
+          }
+          h = (h + 1) & mask;
+        }
+      }
+    }
+    for (let e = 0; e < edgeCount; e++) if (state[e]) {
+      const a = idx[start + lo[e]]*3, b = idx[start + hi[e]]*3;
+      out.push(pos[a], pos[a+1], pos[a+2], pos[b], pos[b+1], pos[b+2]);
+    }
+    edgeStart[s + 1] = out.length / 6;
+
+    if (performance.now() - time > 60) {
+      showMessage(`Preparing model… ${Math.round(100 * (start + count) / idx.length)}%`);
+      await pause();
+      time = performance.now();
+    }
+  }
+  edges = out.done(); chunkStart = cs.done(); chunkCount = cc.done(); chunkSeg = cg.done(); chunkBox = cb.done();
+}
+
+// SECTION BOX ==================================================
+const copyBox = b => ({ o: [...b.o], a: b.a.map(v => [...v]), min: [...b.min], max: [...b.max] });
+const boxPoint = (b, x, y, z) => add(add(add(b.o, b.a[0], x), b.a[1], y), b.a[2], z);
+
+function boxCorners(b) {
+  const out = [];
+  for (const z of [b.min[2], b.max[2]]) for (const y of [b.min[1], b.max[1]]) for (const x of [b.min[0], b.max[0]]) out.push(boxPoint(b, x, y, z));
+  return out;
+}
+
+// Size of the model in the directions of a box
+function modelLimits(b) {
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  const source = homeBox || { o: [0, 0, 0], a: [[1,0,0], [0,1,0], [0,0,1]], min: bounds.min, max: bounds.max };
+  const world = boxCorners({ o: [0, 0, 0], a: [[1,0,0], [0,1,0], [0,0,1]], min: bounds.min, max: bounds.max });
+  const size = list => {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const c of list) for (let i = 0; i < 3; i++) {
+      const v = dot(sub(c, b.o), b.a[i]);
+      lo[i] = Math.min(lo[i], v); hi[i] = Math.max(hi[i], v);
+    }
+    return [lo, hi];
+  };
+  const [lo1, hi1] = size(boxCorners(source)), [lo2, hi2] = size(world);
+  for (let i = 0; i < 3; i++) {
+    min[i] = Math.max(lo1[i], lo2[i]); max[i] = Math.min(hi1[i], hi2[i]);
+    if (min[i] > max[i]) { min[i] = lo2[i]; max[i] = hi2[i]; }
+    const pad = Math.max(0.05, (max[i] - min[i]) * 0.01);
+    min[i] -= pad; max[i] += pad;
+  }
+  return { min, max };
+}
+
+function rotatedBox(degrees) {
+  const a = degrees * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+  const b = { o: [0, 1, 2].map(i => (bounds.min[i] + bounds.max[i]) / 2), a: [[c, s, 0], [-s, c, 0], [0, 0, 1]] };
+  return Object.assign(b, modelLimits(b));
+}
+
+function boxPlanes(b, isHome) {
+  const out = [];
+  for (let i = 0; i < 3; i++) {
+    const d = dot(b.a[i], b.o);
+    out.push({ n: [...b.a[i]], w: -d - b.min[i], box: b, axis: i, side: 0, isHome });
+    out.push({ n: b.a[i].map(v => -v), w: d + b.max[i], box: b, axis: i, side: 1, isHome });
+  }
+  return out;
+}
+
+function updatePlanes() {
+  planes = [...(boxOn ? boxPlanes(box, false) : []), ...homePlanes];
+  cutDirty = dirty = true; hover = null;
+}
+
+const isInside = (p, skip) => planes.every(q => q === skip || dot(q.n, p) + q.w >= -CLIP_TOLERANCE);
+
+// Outline of the model on each plane of the section box. It is also used to snap when measuring
+function updateCutLines() {
+  const out = new Growable(Float32Array, 1 << 14);
+  for (const plane of planes) {
+    const [nx, ny, nz] = plane.n, w = plane.w;
+    const others = planes.filter(q => q !== plane && !(q.isHome !== plane.isHome && Math.abs(dot(q.n, plane.n)) > 0.99999));
+    for (let c = 0; c < chunkStart.length; c++) {
+      const o = c*6;
+      const cx = (chunkBox[o] + chunkBox[o+3]) / 2, cy = (chunkBox[o+1] + chunkBox[o+4]) / 2, cz = (chunkBox[o+2] + chunkBox[o+5]) / 2;
+      const radius = Math.abs(nx)*(chunkBox[o+3]-cx) + Math.abs(ny)*(chunkBox[o+4]-cy) + Math.abs(nz)*(chunkBox[o+5]-cz);
+      if (Math.abs(nx*cx + ny*cy + nz*cz + w) > radius) continue;
+
+      for (let i = chunkStart[c], end = i + chunkCount[c]; i < end; i += 3) {
+        const v = [idx[i]*3, idx[i+1]*3, idx[i+2]*3];
+        const d = v.map(k => nx*pos[k] + ny*pos[k+1] + nz*pos[k+2] + w);
+        if ((d[0] >= 0) === (d[1] >= 0) && (d[1] >= 0) === (d[2] >= 0)) continue;
+        const pts = [];
+        for (let e = 0; e < 3; e++) {
+          const f = (e + 1) % 3;
+          if ((d[e] >= 0) === (d[f] >= 0)) continue;
+          const t = d[e] / (d[e] - d[f]), a = v[e], b = v[f];
+          pts.push([pos[a] + (pos[b]-pos[a])*t, pos[a+1] + (pos[b+1]-pos[a+1])*t, pos[a+2] + (pos[b+2]-pos[a+2])*t]);
+        }
+        const clipped = clipSegment(pts[0], pts[1], others);
+        if (clipped && len(sub(clipped[0], clipped[1])) > 1e-5) out.push(...clipped[0], ...clipped[1]);
+      }
+    }
+  }
+  cutLines = out.done(); cutCorners = null; cutDirty = false;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.cut);
+  gl.bufferData(gl.ARRAY_BUFFER, cutLines, gl.DYNAMIC_DRAW);
+}
+
+function clipSegment(a, b, list) {
+  let t0 = 0, t1 = 1;
+  for (const q of list) {
+    const da = dot(q.n, a) + q.w, db = dot(q.n, b) + q.w;
+    if (da < 0 && db < 0) return null;
+    if (da < 0) t0 = Math.max(t0, da / (da - db));
+    else if (db < 0) t1 = Math.min(t1, da / (da - db));
+  }
+  if (t0 >= t1) return null;
+  const d = sub(b, a);
+  return [add(a, d, t0), add(a, d, t1)];
+}
+
+// A wall outline is made of several aligned pieces (one per triangle): only the real corners are kept
+function getCutCorners() {
+  if (cutCorners) return cutCorners;
+  const map = new Map();
+  for (let i = 0; i < cutLines.length; i += 6) {
+    const a = [cutLines[i], cutLines[i+1], cutLines[i+2]], b = [cutLines[i+3], cutLines[i+4], cutLines[i+5]];
+    const d = norm(sub(b, a));
+    for (const p of [a, b]) {
+      const key = p.map(v => Math.round(v * 2000)).join();
+      const item = map.get(key);
+      if (!item) map.set(key, { p, d, n: 1, corner: false });
+      else { item.n++; if (Math.abs(dot(item.d, d)) < 0.9995) item.corner = true; }
+    }
+  }
+  return cutCorners = [...map.values()].filter(v => v.corner || v.n === 1).map(v => v.p);
+}
+
+// CAMERA ==================================================
+const eye = () => add(cam.target, cam.b, cam.dist);
+const metersPerPixel = (depth = cam.dist) => 2 * Math.tan(FOV / 2) * (cam.perspective ? depth : cam.dist) / height;
+
+function viewProjection() {
+  const e = eye(), half = len(sub(bounds.max, bounds.min)) / 2 + 1;
+  const center = [0, 1, 2].map(i => (bounds.min[i] + bounds.max[i]) / 2);
+  const depth = dot(sub(e, center), cam.b);
+  const t = Math.tan(FOV / 2), aspect = width / height;
+  const { r, u, b } = cam, x = -dot(r, e), y = -dot(u, e), z = -dot(b, e);
+  if (cam.perspective) {
+    const far = Math.max(depth + half, 1), near = Math.max(depth - half, far / 20000, 0.02);
+    const sx = 1 / (t * aspect), sy = 1 / t, k = -(far + near) / (far - near), l = -2 * far * near / (far - near);
+    return [r[0]*sx, u[0]*sy, b[0]*k, -b[0], r[1]*sx, u[1]*sy, b[1]*k, -b[1], r[2]*sx, u[2]*sy, b[2]*k, -b[2], x*sx, y*sy, z*k + l, -z];
+  }
+  const far = depth + half, near = depth - half;
+  const sx = 1 / (t * aspect * cam.dist), sy = 1 / (t * cam.dist), k = -2 / (far - near), l = -(far + near) / (far - near);
+  return [r[0]*sx, u[0]*sy, b[0]*k, 0, r[1]*sx, u[1]*sy, b[1]*k, 0, r[2]*sx, u[2]*sy, b[2]*k, 0, x*sx, y*sy, z*k + l, 1];
+}
+
+// Screen position [x, y, distance] in CSS pixels, or null if the point is behind the camera
+function project(p) {
+  const d = sub(p, eye()), depth = -dot(d, cam.b);
+  if (cam.perspective && depth < 0.01) return null;
+  const m = metersPerPixel(depth);
+  return [width/2 + dot(d, cam.r)/m, height/2 - dot(d, cam.u)/m, depth];
+}
+
+function pixelRay(x, y) {
+  const m = metersPerPixel(), e = eye();
+  const offset = add([0, 0, 0].map((_, i) => cam.r[i] * (x - width/2) * m), cam.u, (height/2 - y) * m);
+  if (cam.perspective) return { o: e, d: norm(add(offset, cam.b, -cam.dist)) };
+  // The start is moved back so that nothing is behind it
+  const back = len(sub(bounds.max, bounds.min)) * 2 + len(sub(e, bounds.min));
+  return { o: add(add(e, offset), cam.b, back), d: cam.b.map(v => -v) };
+}
+
+function fit(points) {
+  if (!points) points = boxOn ? visibleCorners() : homeBox ? boxCorners(limitBox(homeBox)) : boxCorners({ o: [0,0,0], a: [[1,0,0],[0,1,0],[0,0,1]], ...bounds });
+  const axes = [cam.r, cam.u, cam.b], min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const p of points) axes.forEach((a, i) => { const v = dot(a, p); min[i] = Math.min(min[i], v); max[i] = Math.max(max[i], v); });
+  cam.target = [0, 0, 0];
+  axes.forEach((a, i) => { cam.target = add(cam.target, a, (min[i] + max[i]) / 2); });
+  const w = (max[0] - min[0]) / 2, h = (max[1] - min[1]) / 2;
+  cam.dist = Math.max(0.1, 1.1 * Math.max(h, w * height / width) / Math.tan(FOV / 2));
+  if (cam.perspective) cam.dist += (max[2] - min[2]) / 2;
+  dirty = true;
+}
+
+function limitBox(b) {
+  const limits = modelLimits(b);
+  return { o: b.o, a: b.a, min: b.min.map((v, i) => Math.min(Math.max(v, limits.min[i]), limits.max[i])),
+           max: b.max.map((v, i) => Math.max(Math.min(v, limits.max[i]), limits.min[i])) };
+}
+const visibleCorners = () => boxCorners(limitBox(box));
+
+function setCamera(back, up) {
+  cam.b = norm(back);
+  cam.r = norm(cross(up, cam.b));
+  cam.u = cross(cam.b, cam.r);
+  dirty = true;
+}
+
+// PICKING ==================================================
+// First visible point along a ray. If the ray enters a solid through a cut, the point is on the cut
+function castRay(ray) {
+  const { o, d } = ray;
+  let t0 = 0, t1 = Infinity, entry = null;
+  for (const q of planes) {
+    const nd = dot(q.n, d), v = dot(q.n, o) + q.w;
+    if (Math.abs(nd) < 1e-9) { if (v < 0) return null; continue; }
+    const t = -v / nd;
+    if (nd > 0) { if (t > t0) { t0 = t; entry = q; } }
+    else if (t < t1) t1 = t;
+  }
+  if (t0 > t1) return null;
+
+  const inv = d.map(v => 1 / v);
+  const best = [{ t: t1 }, { t: t1 }];  // 0: opaque, 1: transparent (only used if there is nothing else)
+  for (let c = 0; c < chunkStart.length; c++) {
+    const s = chunkSeg[c], hit = best[info.materials[segs[s*4]][3] >= 0.99 ? 0 : 1], k = c*6;
+    let near = t0, far = hit.t;
+    for (let a = 0; a < 3; a++) {
+      const ta = (chunkBox[k+a] - 1e-4 - o[a]) * inv[a], tb = (chunkBox[k+a+3] + 1e-4 - o[a]) * inv[a];
+      if (ta < tb) { if (ta > near) near = ta; if (tb < far) far = tb; }
+      else { if (tb > near) near = tb; if (ta < far) far = ta; }
+    }
+    if (!(near <= far)) continue;
+
+    for (let i = chunkStart[c], end = i + chunkCount[c]; i < end; i += 3) {
+      const a = idx[i]*3, b = idx[i+1]*3, e = idx[i+2]*3;
+      const ux = pos[b]-pos[a], uy = pos[b+1]-pos[a+1], uz = pos[b+2]-pos[a+2];
+      const vx = pos[e]-pos[a], vy = pos[e+1]-pos[a+1], vz = pos[e+2]-pos[a+2];
+      const px = d[1]*vz - d[2]*vy, py = d[2]*vx - d[0]*vz, pz = d[0]*vy - d[1]*vx;
+      const det = ux*px + uy*py + uz*pz;
+      if (Math.abs(det) < 1e-14) continue;
+      const tx = o[0]-pos[a], ty = o[1]-pos[a+1], tz = o[2]-pos[a+2];
+      const bu = (tx*px + ty*py + tz*pz) / det;
+      if (bu < 0 || bu > 1) continue;
+      const qx = ty*uz - tz*uy, qy = tz*ux - tx*uz, qz = tx*uy - ty*ux;
+      const bv = (d[0]*qx + d[1]*qy + d[2]*qz) / det;
+      if (bv < 0 || bu + bv > 1) continue;
+      const t = (vx*qx + vy*qy + vz*qz) / det;
+      if (t >= t0 && t < hit.t) { hit.t = t; hit.seg = s; hit.back = det < 0; }
+    }
+  }
+  const hit = best[0].seg !== undefined ? best[0] : best[1];
+  if (hit.seg === undefined) return null;
+  if (hit.back && entry && cappable[hit.seg] && $('fill').checked) hit.t = t0;
+  return { t: hit.t, seg: hit.seg, point: add(o, d, hit.t) };
+}
+
+// Point of the segment a-b that is closest to the ray
+function closestOnSegment(a, b, ray) {
+  const u = sub(b, a), w = sub(a, ray.o), uu = dot(u, u), ud = dot(u, ray.d), k = uu - ud*ud;
+  if (uu < 1e-12 || k < 1e-9 * uu) return null;
+  const s = (ud * dot(w, ray.d) - dot(u, w)) / k;
+  return add(a, u, Math.min(1, Math.max(0, s)));
+}
+
+function snap(x, y) {
+  const ray = pixelRay(x, y), center = castRay(ray), found = new Set();
+  const addSegments = hit => { if (hit) for (const s of elements.get(segs[hit.seg*4 + 1])) found.add(s); };
+  addSegments(center);
+  for (let i = 0; i < 8; i++) addSegments(castRay(pixelRay(x + 8*Math.cos(i*Math.PI/4), y + 8*Math.sin(i*Math.PI/4))));
+
+  const corners = [], lines = [];
+  const test = (list, p, radius, type) => {
+    const s = p && project(p);
+    if (!s) return;
+    const d = Math.hypot(s[0] - x, s[1] - y);
+    if (d <= radius && isInside(p)) list.push({ p, type, d: Math.round(d / 1.5), depth: s[2], x: s[0], y: s[1] });
+  };
+  for (const p of getCutCorners()) test(corners, p, 10, 'Corner');
+  for (let i = 0; i < cutLines.length; i += 6)
+    test(lines, closestOnSegment([cutLines[i], cutLines[i+1], cutLines[i+2]], [cutLines[i+3], cutLines[i+4], cutLines[i+5]], ray), 7, 'Edge');
+  for (const s of found) for (let i = edgeStart[s]*6; i < edgeStart[s+1]*6; i += 6) {
+    const a = [edges[i], edges[i+1], edges[i+2]], b = [edges[i+3], edges[i+4], edges[i+5]];
+    test(corners, a, 10, 'Corner'); test(corners, b, 10, 'Corner');
+    test(lines, closestOnSegment(a, b, ray), 7, 'Edge');
+  }
+
+  for (const list of [corners, lines]) {
+    list.sort((a, b) => a.d - b.d || a.depth - b.depth);
+    for (const item of list.slice(0, 12)) {
+      const r = pixelRay(item.x, item.y), hit = castRay(r);
+      if (!hit || hit.t >= dot(sub(item.p, r.o), r.d) - 0.005 - cam.dist * 1e-4) return { p: item.p, type: item.type };
+    }
+  }
+  return center && { p: center.point, type: 'Surface' };
+}
+
+// With Shift, the second point follows one of the directions of the section box
+function snapMeasure(x, y, locked) {
+  const result = snap(x, y);
+  if (!result || !pending || !locked) return result;
+  const d = sub(result.p, pending), axes = boxOn ? box.a : [[1,0,0], [0,1,0], [0,0,1]];
+  const axis = axes.reduce((a, b) => Math.abs(dot(d, b)) > Math.abs(dot(d, a)) ? b : a);
+  return { p: add(pending, axis, dot(d, axis)), type: 'Locked' };
+}
+
+function formatLength(v) {
+  const unit = $('unit').value;
+  if (unit === 'mm') return `${Math.round(v * 1000)} mm`;
+  if (unit === 'm') return `${v.toFixed(3)} m`;
+  let n = Math.round(Math.abs(v) / 0.0254 * 16);
+  const feet = Math.floor(n / 192), inches = Math.floor((n % 192) / 16);
+  let a = n % 16, b = 16;
+  while (a && a % 2 === 0) { a /= 2; b /= 2; }
+  return `${v < 0 && n ? '-' : ''}${feet}' ${inches}${a ? ` ${a}/${b}` : ''}"`;
+}
+
+function updateResult() {
+  const m = measures[measures.length - 1];
+  if (pending) { $('result').textContent = 'Click the second point. Shift: lock direction. Esc: cancel.'; return; }
+  if (!m) { $('result').textContent = measuring ? 'Click the first point.' : ''; return; }
+  const d = sub(m.b, m.a);
+  let text = `Distance: ${formatLength(len(d))}\nHorizontal: ${formatLength(Math.hypot(d[0], d[1]))}\nVertical: ${formatLength(Math.abs(d[2]))}`;
+  if (boxOn && boxIsView) text += `\nIn the view: ${formatLength(Math.hypot(dot(d, box.a[0]), dot(d, box.a[1])))}`;
+  $('result').textContent = text;
+}
+
+// RENDER ==================================================
+const gl = $('gl').getContext('webgl2', { antialias: true, stencil: true, preserveDrawingBuffer: false });
+const overlay = $('overlay'), ctx = overlay.getContext('2d');
+let meshProgram, lineProgram, buffers = {}, vaos = {};
+
+const CLIP = `
+  uniform vec4 uPlanes[12]; uniform int uPlaneCount; uniform int uSkip; uniform float uTolerance;
+  bool clipped(vec3 p) {
+    for (int i = 0; i < uPlaneCount; i++) if (i != uSkip && dot(uPlanes[i].xyz, p) + uPlanes[i].w < -uTolerance) return true;
+    return false;
+  }`;
+
+function createProgram(vertex, fragment) {
+  const program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, '#version 300 es\nprecision highp float; precision highp int;\n' + source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
+  }
+  gl.bindAttribLocation(program, 0, 'aA');
+  gl.bindAttribLocation(program, 1, 'aB');
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  const uniforms = {};
+  for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
+    const name = gl.getActiveUniform(program, i).name;
+    uniforms[name.replace('[0]', '')] = gl.getUniformLocation(program, name);
+  }
+  return { program, u: uniforms };
+}
+
+function setupGL() {
+  meshProgram = createProgram(
+    `in vec3 aA; uniform mat4 uMatrix; out vec3 vP;
+     void main() { vP = aA; gl_Position = uMatrix * vec4(aA, 1.0); }`,
+    `in vec3 vP; out vec4 outColor; uniform vec4 uColor; uniform vec3 uBack; uniform bool uFlat; ${CLIP}
+     void main() {
+       vec3 dx = dFdx(vP), dy = dFdy(vP);
+       if (clipped(vP)) discard;
+       if (uFlat) { outColor = uColor; return; }
+       vec3 n = cross(dx, dy);
+       n = n / max(length(n), 1e-20);
+       float light = 0.52 + 0.28 * abs(dot(n, uBack)) + 0.16 * n.z + 0.08 * dot(n, vec3(0.6, -0.8, 0.0));
+       outColor = vec4(uColor.rgb * clamp(light, 0.25, 1.08), uColor.a);
+     }`);
+
+  // Lines are thin rectangles, because WebGL can only draw lines 1 pixel wide
+  lineProgram = createProgram(
+    `in vec3 aA; in vec3 aB; uniform mat4 uMatrix; uniform vec2 uSize; uniform float uWidth; out vec3 vP;
+     void main() {
+       vec4 a = uMatrix * vec4(aA, 1.0), b = uMatrix * vec4(aB, 1.0);
+       vec3 pa = aA, pb = aB;
+       float na = a.z + a.w, nb = b.z + b.w;
+       if (na < 0.0 && nb > 0.0) { float t = na / (na - nb); a = mix(a, b, t); pa = mix(pa, pb, t); }
+       else if (nb < 0.0 && na > 0.0) { float t = nb / (nb - na); b = mix(b, a, t); pb = mix(pb, pa, t); }
+       bool end = gl_VertexID > 1;
+       vec2 dir = (b.xy / b.w - a.xy / a.w) * uSize;
+       dir = length(dir) > 1e-6 ? normalize(dir) : vec2(1.0, 0.0);
+       vec2 side = vec2(-dir.y, dir.x) * ((gl_VertexID & 1) == 0 ? 1.0 : -1.0) * uWidth / uSize;
+       gl_Position = end ? b : a;
+       vP = end ? pb : pa;
+       gl_Position.xy += side * gl_Position.w;
+       gl_Position.z -= 0.00015 * gl_Position.w;
+     }`,
+    `in vec3 vP; out vec4 outColor; uniform vec4 uColor; ${CLIP}
+     void main() { if (clipped(vP)) discard; outColor = uColor; }`);
+
+  const buffer = (target, data, usage = gl.STATIC_DRAW) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, usage); return b; };
+  const lineArray = b => {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, i * 12); gl.vertexAttribDivisor(i, 1); }
+    gl.bindVertexArray(null);
+    return vao;
+  };
+
+  vaos.mesh = gl.createVertexArray();
+  gl.bindVertexArray(vaos.mesh);
+  buffer(gl.ARRAY_BUFFER, pos);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  buffer(gl.ELEMENT_ARRAY_BUFFER, idx);
+  gl.bindVertexArray(null);
+
+  vaos.cap = gl.createVertexArray();
+  gl.bindVertexArray(vaos.cap);
+  buffers.cap = buffer(gl.ARRAY_BUFFER, new Float32Array(12), gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  buffers.edges = buffer(gl.ARRAY_BUFFER, edges); vaos.edges = lineArray(buffers.edges);
+  buffers.cut = buffer(gl.ARRAY_BUFFER, cutLines, gl.DYNAMIC_DRAW); vaos.cut = lineArray(buffers.cut);
+  buffers.box = buffer(gl.ARRAY_BUFFER, new Float32Array(72), gl.DYNAMIC_DRAW); vaos.box = lineArray(buffers.box);
+  if (gl.getError() === gl.OUT_OF_MEMORY) throw new Error('The model is too large for the graphics card of this computer.');
+}
+
+function useProgram(p, matrix, tolerance) {
+  gl.useProgram(p.program);
+  gl.uniformMatrix4fv(p.u.uMatrix, false, matrix);
+  gl.uniform4fv(p.u.uPlanes, planes.length ? planes.flatMap(q => [...q.n, q.w]) : [0, 0, 0, 0]);
+  gl.uniform1i(p.u.uPlaneCount, planes.length);
+  gl.uniform1i(p.u.uSkip, -1);
+  gl.uniform1f(p.u.uTolerance, tolerance);
+}
+
+function drawLines(matrix, vao, count, color, lineWidth, clip = true) {
+  if (!count) return;
+  useProgram(lineProgram, matrix, CLIP_TOLERANCE);
+  if (!clip) gl.uniform1i(lineProgram.u.uPlaneCount, 0);
+  gl.uniform2f(lineProgram.u.uSize, width, height);
+  gl.uniform1f(lineProgram.u.uWidth, lineWidth);
+  gl.uniform4fv(lineProgram.u.uColor, color);
+  gl.bindVertexArray(vao);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+}
+
+function drawMesh(draw) {
+  const c = draw.color;
+  gl.uniform4f(meshProgram.u.uColor, c[0]/255, c[1]/255, c[2]/255, c[3]);
+  gl.drawElements(gl.TRIANGLES, draw.count, gl.UNSIGNED_INT, draw.start * 4);
+}
+
+function render() {
+  if (cutDirty) updateCutLines();
+  const matrix = new Float32Array(viewProjection());
+  const fill = $('fill').checked && planes.length > 0;
+
+  gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+  gl.depthMask(true); gl.stencilMask(0xff); gl.disable(gl.BLEND);
+  gl.clearColor(0.933, 0.945, 0.957, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+  gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
+
+  // 1. Opaque model. The stencil marks the pixels where the inside of a solid is visible
+  useProgram(meshProgram, matrix, 0);
+  gl.uniform3fv(meshProgram.u.uBack, cam.b);
+  gl.uniform1i(meshProgram.u.uFlat, 0);
+  gl.bindVertexArray(vaos.mesh);
+  gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.ALWAYS, 1, 0xff);
+  gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.ZERO);
+  for (const d of draws) if (d.color[3] >= 0.99) {
+    gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, fill && d.cap ? gl.REPLACE : gl.ZERO);
+    drawMesh(d);
+  }
+
+  // 2. Fill the marked pixels with the planes that face the camera
+  if (fill) {
+    const hex = parseInt($('fillColor').value.slice(1), 16), e = eye();
+    useProgram(meshProgram, matrix, CLIP_TOLERANCE);
+    gl.uniform1i(meshProgram.u.uFlat, 1);
+    gl.uniform4f(meshProgram.u.uColor, (hex >> 16) / 255, (hex >> 8 & 255) / 255, (hex & 255) / 255, 1);
+    gl.stencilFunc(gl.EQUAL, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.bindVertexArray(vaos.cap); gl.bindBuffer(gl.ARRAY_BUFFER, buffers.cap);
+    planes.forEach((q, i) => {
+      if (cam.perspective ? dot(q.n, e) + q.w >= 0 : dot(q.n, cam.b) >= -1e-6) return;
+      const value = q.side ? q.box.max[q.axis] : q.box.min[q.axis], j = (q.axis + 1) % 3, k = (q.axis + 2) % 3, quad = [];
+      for (const b of [q.box.min[k], q.box.max[k]]) for (const a of [q.box.min[j], q.box.max[j]]) {
+        const p = []; p[q.axis] = value; p[j] = a; p[k] = b;
+        quad.push(...boxPoint(q.box, ...p));
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(quad), gl.DYNAMIC_DRAW);
+      gl.uniform1i(meshProgram.u.uSkip, i);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    });
+  }
+  gl.disable(gl.STENCIL_TEST); gl.disable(gl.POLYGON_OFFSET_FILL);
+
+  // 3. Edges and cut lines
+  if ($('edges').checked) drawLines(matrix, vaos.edges, edges.length / 6, [0.16, 0.2, 0.25, 1], 0.8);
+  drawLines(matrix, vaos.cut, cutLines.length / 6, [0.06, 0.08, 0.1, 1], 2);
+
+  // 4. Transparent model
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  useProgram(meshProgram, matrix, 0);
+  gl.uniform3fv(meshProgram.u.uBack, cam.b);
+  gl.uniform1i(meshProgram.u.uFlat, 0);
+  gl.bindVertexArray(vaos.mesh);
+  for (const d of draws) if (d.color[3] < 0.99) drawMesh(d);
+
+  // 5. Section box
+  if (boxOn && $('handles').checked) {
+    const c = boxCorners(box), lines = [];
+    for (let i = 0; i < 8; i++) for (const bit of [1, 2, 4]) if (!(i & bit)) lines.push(...c[i], ...c[i | bit]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.box);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.DYNAMIC_DRAW);
+    drawLines(matrix, vaos.box, 12, [0.04, 0.42, 0.8, 0.8], 1.2, false);
+  }
+  gl.depthMask(true); gl.bindVertexArray(null);
+  renderOverlay();
+}
+
+// Arrows of the section box: position, direction on screen and pixels per meter
+function getHandles() {
+  if (!boxOn || !$('handles').checked) return [];
+  const out = [], mid = [0, 1, 2].map(i => (box.min[i] + box.max[i]) / 2);
+  for (let axis = 0; axis < 3; axis++) for (const side of [0, 1]) {
+    const c = [...mid]; c[axis] = side ? box.max[axis] : box.min[axis];
+    const p = boxPoint(box, ...c), s = project(p);
+    if (!s) continue;
+    const step = metersPerPixel(s[2]) * 20, q = project(add(p, box.a[axis], step));
+    if (!q) continue;
+    const dx = (q[0] - s[0]) / step, dy = (q[1] - s[1]) / step, scale = Math.hypot(dx, dy);
+    if (scale * metersPerPixel(s[2]) < 0.15) continue;  // The arrow points at the camera
+    out.push({ axis, side, x: s[0], y: s[1], dx: dx/scale, dy: dy/scale, scale });
+  }
+  return out;
+}
+
+const handleAt = (x, y) => getHandles().find(h => Math.hypot(h.x - x, h.y - y) < 14);
+
+function renderOverlay() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  for (const h of getHandles()) {
+    ctx.save(); ctx.translate(h.x, h.y); ctx.rotate(Math.atan2(h.dy, h.dx));
+    ctx.fillStyle = '#0b6bcb'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (const [x, y] of [[-13, 0], [-5, -7], [-5, -2.5], [5, -2.5], [5, -7], [13, 0], [5, 7], [5, 2.5], [-5, 2.5], [-5, 7]]) ctx.lineTo(x, y);
+    ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+
+  const drawMeasure = (a, b) => {
+    const p = project(a), q = project(b);
+    if (!p || !q) return;
+    ctx.strokeStyle = '#c62828'; ctx.fillStyle = '#c62828'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+    for (const s of [p, q]) { ctx.beginPath(); ctx.arc(s[0], s[1], 3, 0, 7); ctx.fill(); }
+    const text = formatLength(len(sub(b, a))), x = (p[0] + q[0]) / 2, y = (p[1] + q[1]) / 2;
+    ctx.font = '600 12px "Segoe UI", system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const w = ctx.measureText(text).width + 12;
+    ctx.fillStyle = '#fff'; ctx.fillRect(x - w/2, y - 10, w, 20);
+    ctx.lineWidth = 1; ctx.strokeRect(x - w/2, y - 10, w, 20);
+    ctx.fillStyle = '#c62828'; ctx.fillText(text, x, y + 0.5);
+  };
+  for (const m of measures) drawMeasure(m.a, m.b);
+
+  if (measuring && pending) {
+    if (hover) drawMeasure(pending, hover.p);
+    const s = project(pending);
+    if (s) { ctx.fillStyle = '#c62828'; ctx.beginPath(); ctx.arc(s[0], s[1], 3, 0, 7); ctx.fill(); }
+  }
+  if (measuring && hover) {
+    const s = project(hover.p);
+    if (s) {
+      ctx.strokeStyle = hover.type === 'Surface' ? '#66727f' : '#0b8a3e'; ctx.lineWidth = 2; ctx.beginPath();
+      if (hover.type === 'Corner') ctx.rect(s[0] - 6, s[1] - 6, 12, 12);
+      else if (hover.type === 'Edge') { ctx.moveTo(s[0], s[1] - 7); ctx.lineTo(s[0] + 7, s[1] + 5); ctx.lineTo(s[0] - 7, s[1] + 5); ctx.closePath(); }
+      else ctx.arc(s[0], s[1], 5, 0, 7);
+      ctx.stroke();
+    }
+  }
+}
+
+// INTERFACE ==================================================
+function updateBoxInterface() {
+  $('box').classList.toggle('on', boxOn);
+  $('boxOptions').hidden = !boxOn;
+  if (!boxOn) return;
+  const labels = boxIsView ? ['Width', 'Height', 'Depth'] : ['X', 'Y', 'Z'];
+  const limits = modelLimits(box);
+  $('axes').replaceChildren(...labels.map((label, axis) => {
+    const div = document.createElement('div'), head = document.createElement('div');
+    const name = document.createElement('b'), value = document.createElement('span');
+    div.className = 'axis'; name.textContent = label; head.append(name, value); div.append(head);
+    const lo = Math.min(limits.min[axis], box.min[axis]), hi = Math.max(limits.max[axis], box.max[axis]);
+    const inputs = [0, 1].map(side => {
+      const input = document.createElement('input');
+      Object.assign(input, { type: 'range', min: lo, max: hi, step: 'any', value: side ? box.max[axis] : box.min[axis] });
+      input.setAttribute('aria-label', `${label} ${side ? 'maximum' : 'minimum'}`);
+      input.oninput = () => { moveSide(axis, side, +input.value); };
+      div.append(input);
+      return input;
+    });
+    div.refresh = () => {
+      inputs[0].value = box.min[axis]; inputs[1].value = box.max[axis];
+      value.textContent = formatLength(box.max[axis] - box.min[axis]);
+    };
+    div.refresh();
+    return div;
+  }));
+}
+
+function moveSide(axis, side, value) {
+  if (side) box.max[axis] = Math.max(value, box.min[axis] + 0.01);
+  else box.min[axis] = Math.min(value, box.max[axis] - 0.01);
+  for (const div of $('axes').children) div.refresh();
+  updatePlanes();
+}
+
+function setBox(newBox, on, isView) {
+  box = newBox; boxOn = on; boxIsView = isView;
+  updateBoxInterface(); updatePlanes(); updateResult();
+}
+
+function resetBox(on) {
+  activeView = -1; $('rotation').value = 0;
+  setBox(homeBox ? limitBox(homeBox) : rotatedBox(0), on, false);
+  updateViewList();
+}
+
+function applyView(index) {
+  const view = info.views[index], limits = modelLimits(view.box);
+  const b = copyBox(view.box);
+  for (let i = 0; i < 3; i++) {
+    if (b.min[i] === null) b.min[i] = Math.min(limits.min[i], b.max[i] === null ? Infinity : b.max[i] - 0.01);
+    if (b.max[i] === null) b.max[i] = Math.max(limits.max[i], b.min[i] + 0.01);
+  }
+  activeView = index;
+  if (view.camera) {
+    cam.perspective = view.camera.perspective;
+    setCamera(view.camera.forward.map(v => -v), view.camera.up);
+  } else {
+    cam.perspective = false;
+    setCamera(b.a[2], b.a[1]);
+  }
+  setBox(b, true, !view.camera);
+  updateCameraInterface(); updateViewList(); fit();
+}
+
+const VIEW_TYPES = { FloorPlan: 'Floor plans', EngineeringPlan: 'Structural plans', AreaPlan: 'Area plans', Section: 'Sections',
+                     Elevation: 'Elevations', Detail: 'Detail views', ThreeD: '3D views' };
+
+function updateViewList() {
+  const text = $('search').value.trim().toLowerCase(), out = [];
+  for (const [type, title] of Object.entries(VIEW_TYPES)) {
+    const list = info.views.map((view, index) => ({ view, index }))
+      .filter(v => v.view.type === type && v.view.name.toLowerCase().includes(text))
+      .sort((a, b) => a.view.name.localeCompare(b.view.name, undefined, { numeric: true }));
+    if (!list.length) continue;
+    const h = document.createElement('h3'); h.textContent = title; out.push(h);
+    for (const { view, index } of list) {
+      const button = document.createElement('button');
+      button.textContent = view.name;
+      button.classList.toggle('on', index === activeView);
+      button.onclick = () => applyView(index);
+      out.push(button);
+    }
+  }
+  const scroll = $('views').scrollTop;
+  $('views').replaceChildren(...out);
+  $('views').scrollTop = scroll;
+}
+
+function updateCameraInterface() { $('perspective').classList.toggle('on', cam.perspective); dirty = true; }
+
+function setMeasuring(on) {
+  measuring = on; pending = hover = null;
+  $('measure').classList.toggle('on', on);
+  overlay.style.cursor = on ? 'crosshair' : '';
+  updateResult(); dirty = true;
+}
+
+function resize() {
+  width = window.innerWidth || 1; height = window.innerHeight || 1; dpr = window.devicePixelRatio || 1;
+  for (const c of [gl.canvas, overlay]) { c.width = Math.round(width * dpr); c.height = Math.round(height * dpr); }
+  dirty = true;
+}
+
+function setupInterface() {
+  $('title').textContent = $('title').title = info.title;
+  $('subtitle').textContent = $('subtitle').title = `${info.view} · ${info.date}`;
+  document.title = `${info.title} - ${info.view}`;
+  $('unit').value = info.unit;
+  $('viewsSection').hidden = !info.views.length;
+
+  const cameras = { Iso: [[1, -1, 0.8], [0, 0, 1]], Top: [[0, 0, 1], [0, 1, 0]], Front: [[0, -1, 0], [0, 0, 1]], Back: [[0, 1, 0], [0, 0, 1]],
+                    Left: [[-1, 0, 0], [0, 0, 1]], Right: [[1, 0, 0], [0, 0, 1]] };
+  for (const [name, [back, up]] of Object.entries(cameras)) {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.onclick = () => { setCamera(back, up); fit(); };
+    $('cameras').append(button);
+  }
+
+  $('toggle').onclick = () => {
+    const closed = $('panel').classList.toggle('closed');
+    $('toggle').textContent = closed ? 'Show' : 'Hide';
+    $('toggle').setAttribute('aria-expanded', !closed);
+  };
+  $('fit').onclick = () => fit();
+  $('perspective').onclick = () => { cam.perspective = !cam.perspective; updateCameraInterface(); };
+  $('search').oninput = updateViewList;
+  $('box').onclick = () => { activeView = boxOn ? -1 : activeView; setBox(box, !boxOn, boxIsView); updateViewList(); };
+  $('resetBox').onclick = () => { resetBox(boxOn); fit(); };
+  $('rotation').onchange = () => { activeView = -1; setBox(rotatedBox(+$('rotation').value || 0), true, false); updateViewList(); };
+  for (const id of ['edges', 'fill', 'fillColor', 'handles']) $(id).oninput = () => { hover = null; dirty = true; };
+  $('measure').onclick = () => setMeasuring(!measuring);
+  $('clear').onclick = () => { measures = []; pending = null; updateResult(); dirty = true; };
+  $('unit').onchange = () => { updateResult(); for (const div of $('axes').children) div.refresh(); dirty = true; };
+
+  // Mouse
+  let lastMove = null;
+  overlay.oncontextmenu = e => e.preventDefault();
+  overlay.onpointerdown = e => {
+    overlay.focus({ preventScroll: true });
+    if (drag) return;
+    e.preventDefault();
+    overlay.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false, button: e.button, id: e.pointerId, mode: 'pan' };
+    if (e.button !== 0 || e.shiftKey && !measuring) return;
+    const handle = handleAt(e.clientX, e.clientY);
+    if (handle) {
+      Object.assign(drag, { mode: 'handle', handle, value: handle.side ? box.max[handle.axis] : box.min[handle.axis] });
+    } else {
+      const hit = castRay(pixelRay(e.clientX, e.clientY));
+      Object.assign(drag, { mode: 'orbit', pivot: hit ? hit.point : cam.target });
+    }
+  };
+  overlay.onpointermove = e => {
+    if (!drag) {
+      const handle = handleAt(e.clientX, e.clientY);
+      overlay.style.cursor = handle ? 'grab' : measuring ? 'crosshair' : '';
+      if (measuring) {
+        if (!lastMove) requestAnimationFrame(() => { if (measuring && !drag) hover = snapMeasure(...lastMove); lastMove = null; dirty = true; });
+        lastMove = [e.clientX, e.clientY, e.shiftKey];
+      }
+      return;
+    }
+    if (e.pointerId !== drag.id) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 4) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.moved = true; drag.x = e.clientX; drag.y = e.clientY; hover = null;
+
+    if (drag.mode === 'handle') {
+      const h = drag.handle;
+      moveSide(h.axis, h.side, drag.value + ((e.clientX - drag.startX) * h.dx + (e.clientY - drag.startY) * h.dy) / h.scale);
+    } else if (drag.mode === 'orbit') {
+      const turn = (axis, angle) => {
+        const u = rotate(cam.u, axis, angle);
+        if (u[2] < -1e-6 && u[2] < cam.u[2]) return;  // Do not turn upside down
+        cam.target = add(drag.pivot, rotate(sub(cam.target, drag.pivot), axis, angle));
+        cam.b = norm(rotate(cam.b, axis, angle)); cam.r = norm(cross(u, cam.b)); cam.u = cross(cam.b, cam.r);
+      };
+      turn([0, 0, 1], -dx * 0.006);
+      turn(cam.r, -dy * 0.006);
+    } else {
+      const m = metersPerPixel();
+      cam.target = add(add(cam.target, cam.r, -dx * m), cam.u, dy * m);
+    }
+    dirty = true;
+  };
+  const endDrag = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const click = e.type === 'pointerup' && !drag.moved && drag.button === 0 && drag.mode !== 'handle';
+    drag = null;
+    if (!click || !measuring) return;
+    const result = snapMeasure(e.clientX, e.clientY, e.shiftKey);
+    if (!result) return;
+    if (pending) { measures.push({ a: pending, b: result.p }); pending = null; }
+    else pending = result.p;
+    updateResult(); dirty = true;
+  };
+  overlay.onpointerup = overlay.onpointercancel = endDrag;
+  overlay.addEventListener('wheel', e => {
+    e.preventDefault();
+    const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? height : 1);
+    const ray = pixelRay(e.clientX, e.clientY), hit = castRay(ray);
+    const scale = Math.exp(Math.max(-300, Math.min(300, pixels)) * 0.0012);
+    const anchor = hit ? hit.point : add(ray.o, ray.d, dot(sub(cam.target, ray.o), cam.b) / dot(ray.d, cam.b));
+    if (cam.dist * scale < 0.05 || cam.dist * scale > 1e5) return;
+    cam.target = add(anchor, sub(cam.target, anchor), scale);
+    cam.dist *= scale;
+    hover = null; dirty = true;
+  }, { passive: false });
+
+  window.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || /INPUT|SELECT/.test(e.target.tagName) && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+    if (e.key === 'Escape') { if (pending) { pending = null; updateResult(); dirty = true; } else setMeasuring(false); }
+    else if (e.key === 'f' || e.key === 'F') fit();
+    else if (e.key === 'm' || e.key === 'M') setMeasuring(!measuring);
+  });
+  window.addEventListener('resize', resize);
+  gl.canvas.addEventListener('webglcontextlost', () => showMessage('The graphics card stopped responding. Reload the page.'));
+}
+
+// MAIN ==================================================
+async function start() {
+  if (!gl) throw new Error('This browser does not support WebGL 2, or hardware acceleration is turned off.');
+  if (typeof DecompressionStream === 'undefined') throw new Error('This browser is too old. Use a recent version of Chrome, Edge, Firefox or Safari.');
+  if (!document.querySelector('script[data-buffer]')) throw new Error('This file has no model.');
+  await pause();
+
+  info = JSON.parse(new TextDecoder().decode(await readBuffer('info')));
+  pos  = new Float32Array(await readBuffer('positions'));
+  idx  = new Uint32Array(await readBuffer('indices'));
+  segs = new Int32Array(await readBuffer('segments'));
+
+  if (info.box) {
+    // 1 mm smaller, so that the faces on the limit of the section box are cut and filled
+    homeBox = copyBox(info.box);
+    for (let i = 0; i < 3; i++) { homeBox.min[i] += 0.001; homeBox.max[i] -= 0.001; }
+    homePlanes = boxPlanes(homeBox, true);
+  }
+  prepareSegments();
+  await prepareEdges();
+  setupGL();
+  resize();
+  setupInterface();
+
+  const c = info.camera;
+  cam.perspective = c.perspective;
+  setCamera(c.forward.map(v => -v), c.up);
+  resetBox(false);
+  fit();
+  if (c.perspective) {
+    const distance = Math.max(1, dot(sub(cam.target, c.eye), c.forward));
+    cam.dist = distance; cam.target = add(c.eye, c.forward, distance);
+  }
+  updateCameraInterface();
+  showMessage('');
+
+  const loop = () => { if (dirty) { dirty = false; render(); } requestAnimationFrame(loop); };
+  loop();
+}
+
+start().catch(error => { console.error(error); showMessage(error.message); });
+</script>
+</body>
+</html>
